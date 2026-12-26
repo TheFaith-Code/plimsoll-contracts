@@ -6,8 +6,8 @@ mod pointer;
 
 use plimsoll_types::{
     PendingReporter, PendingUpgrade, RegistryRole, ReporterEntry, ReporterInfo, ReporterMetadata,
-    Role, DEFAULT_MAX_REPORTERS_PER_ASSET, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
-    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, UPGRADE_DELAY_LEDGERS,
+    ReporterStatus, Role, DEFAULT_MAX_REPORTERS_PER_ASSET, INSTANCE_EXTEND_TO, INSTANCE_THRESHOLD,
+    PERSISTENT_EXTEND_TO, PERSISTENT_THRESHOLD, SECONDS_PER_LEDGER, UPGRADE_DELAY_LEDGERS,
 };
 use soroban_sdk::{
     contract, contracterror, contractevent, contractimpl, contractmeta, contracttype,
@@ -99,6 +99,8 @@ enum DataKey {
     Receipt(Address),
     /// Sum of every reporter's `Receipt` balance.
     ReceiptSupply,
+    /// Ledgers a reporter may keep posting for after their expiry passes.
+    ReporterGraceLedgers(Address),
 }
 
 #[contracttype]
@@ -150,6 +152,14 @@ pub enum RegistryError {
     InvalidInactivityPolicy = 26,
     NotWhitelisted = 27,
     ReporterBanned = 28,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReporterGraceLedgersSet {
+    #[topic]
+    pub reporter: Address,
+    pub grace_ledgers: u32,
 }
 
 #[contractevent]
@@ -694,6 +704,67 @@ fn banned(env: &Env, reporter: &Address) -> bool {
     banned.unwrap_or(false)
 }
 
+/// The grace window configured for `reporter`, in ledgers; `0` when none.
+fn read_grace_ledgers(env: &Env, reporter: &Address) -> u32 {
+    let key = DataKey::ReporterGraceLedgers(reporter.clone());
+    let grace = env.storage().persistent().get::<_, u32>(&key);
+    if grace.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+    }
+    grace.unwrap_or(0)
+}
+
+/// Whether `reporter` is active, inside their grace period, or inactive.
+/// The one implementation behind both `reporter_status` and
+/// `is_reporter_active`, so the two can never disagree.
+fn reporter_status_of(env: &Env, reporter: &Address) -> ReporterStatus {
+    let reporter_key = DataKey::Reporter(reporter.clone());
+    if !env.storage().persistent().has(&reporter_key) {
+        return ReporterStatus::Inactive;
+    }
+    env.storage().persistent().extend_ttl(
+        &reporter_key,
+        PERSISTENT_THRESHOLD,
+        PERSISTENT_EXTEND_TO,
+    );
+    // A suspension is a deliberate block, so it is not softened by a grace
+    // window the way a lapsed expiry is.
+    if env
+        .storage()
+        .persistent()
+        .get::<_, bool>(&DataKey::InactivitySuspended(reporter.clone()))
+        .unwrap_or(false)
+    {
+        return ReporterStatus::Inactive;
+    }
+    let expiry_key = DataKey::Expiry(reporter.clone());
+    let expires_at = match env.storage().persistent().get::<_, u64>(&expiry_key) {
+        Some(expires_at) => {
+            env.storage().persistent().extend_ttl(
+                &expiry_key,
+                PERSISTENT_THRESHOLD,
+                PERSISTENT_EXTEND_TO,
+            );
+            expires_at
+        }
+        None => return ReporterStatus::Active,
+    };
+    let now = env.ledger().timestamp();
+    if now < expires_at {
+        return ReporterStatus::Active;
+    }
+    let grace_ledgers = read_grace_ledgers(env, reporter);
+    let grace_expires_at =
+        expires_at.saturating_add(u64::from(grace_ledgers).saturating_mul(SECONDS_PER_LEDGER));
+    if now < grace_expires_at {
+        ReporterStatus::GracePeriod
+    } else {
+        ReporterStatus::Inactive
+    }
+}
+
 fn deregister_one(env: &Env, reporter: Address) {
     env.storage()
         .persistent()
@@ -719,6 +790,9 @@ fn deregister_one(env: &Env, reporter: Address) {
     env.storage()
         .persistent()
         .remove(&DataKey::InactivitySuspended(reporter.clone()));
+    env.storage()
+        .persistent()
+        .remove(&DataKey::ReporterGraceLedgers(reporter.clone()));
     let stake_key = DataKey::Stake(reporter.clone());
     if let Some(old_stake) = env.storage().persistent().get::<_, i128>(&stake_key) {
         env.storage().persistent().remove(&stake_key);
@@ -2108,27 +2182,44 @@ impl ReporterRegistry {
     /// expiry or its expiry has not yet been reached on the current ledger
     /// timestamp. The expiry is compared against `env.ledger().timestamp()`
     /// (a Unix second-resolution clock), not against `ledger().sequence()`.
+    /// Configure how long after `reporter`'s expiry they may keep posting.
+    /// Admin-gated. `0` removes the grace window, which is the default, so an
+    /// upgraded registry behaves as before until an admin sets one.
+    ///
+    /// # Errors
+    /// * [`RegistryError::ReporterNotFound`] when `reporter` is not registered
+    pub fn set_reporter_grace_ledgers(env: Env, reporter: Address, grace_ledgers: u32) {
+        admin(&env).require_auth();
+        require_registered(&env, &reporter);
+        let key = DataKey::ReporterGraceLedgers(reporter.clone());
+        env.storage().persistent().set(&key, &grace_ledgers);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_THRESHOLD, PERSISTENT_EXTEND_TO);
+        bump_instance(&env);
+        ReporterGraceLedgersSet {
+            reporter,
+            grace_ledgers,
+        }
+        .publish(&env);
+    }
+
+    /// The grace window configured for `reporter`, in ledgers; `0` when none.
+    pub fn reporter_grace_ledgers(env: Env, reporter: Address) -> u32 {
+        read_grace_ledgers(&env, &reporter)
+    }
+
+    /// Whether `reporter` is active, inside their post-expiry grace period, or
+    /// inactive. `is_reporter_active` answers the same question as a boolean,
+    /// counting a reporter in their grace period as active.
+    pub fn reporter_status(env: Env, reporter: Address) -> ReporterStatus {
+        reporter_status_of(&env, &reporter)
+    }
+
     pub fn is_reporter_active(env: Env, reporter: Address) -> bool {
-        if !env
-            .storage()
-            .persistent()
-            .has(&DataKey::Reporter(reporter.clone()))
-        {
-            return false;
-        }
-        if env
-            .storage()
-            .persistent()
-            .get::<_, bool>(&DataKey::InactivitySuspended(reporter.clone()))
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        let key = DataKey::Expiry(reporter);
-        match env.storage().persistent().get::<_, u64>(&key) {
-            None => true,
-            Some(expires_at) => env.ledger().timestamp() < expires_at,
-        }
+        // A reporter inside their grace period still counts as active: the
+        // window exists so a lapsed renewal does not drop their figures.
+        reporter_status_of(&env, &reporter) != ReporterStatus::Inactive
     }
 
     /// Configure the inactivity lifecycle. `threshold_secs` is the idle time

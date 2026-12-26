@@ -60,6 +60,18 @@ pub enum Role {
     Watcher = 4,
 }
 
+/// Whether a reporter is active, inside their post-expiry grace period, or
+/// inactive. A reporter in their grace period may still post: the window
+/// exists so a lapsed renewal does not silently drop their figures.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum ReporterStatus {
+    Active = 1,
+    GracePeriod = 2,
+    Inactive = 3,
+}
+
 /// Access tier in the reporter registry's role-based access control model.
 ///
 /// Three tiers exist in ascending order of privilege:

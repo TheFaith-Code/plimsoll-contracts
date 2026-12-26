@@ -268,6 +268,7 @@ Decides who may speak. Holds no money.
 | `DisputeQuorum` | instance | `u32` (absent means `1`) |
 | `Reporter(Address)` | persistent, TTL extended on write and read | `ReporterInfo` |
 | `ReporterIndex` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in the order they were first indexed |
+| `ReporterGraceLedgers(Address)` | persistent, TTL extended on write and read | `u32` (defaults to `0`) |
 
 | `ReporterDisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
 
@@ -563,14 +564,27 @@ Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
 `InvalidStakeAmount = 6`, `InsufficientStake = 7`.
 Causes and remedies: [ERRORS.md](ERRORS.md#registryerror).
 
-### Reporter expiry (issue #92)
+### Reporter expiry and grace period (issues #92 and #140)
 
 An admin may set a Unix-timestamp expiry on any registered reporter with
 `set_expiry`, granting a time-limited (trial) approval. The view
 `is_reporter_active` returns `false` once
-`env.ledger().timestamp() >= expires_at`; the comparison is always against the
-**ledger timestamp** (`u64`, Unix seconds), never against the ledger sequence
-number (`u32`). A reporter with no expiry entry is permanently active.
+`env.ledger().timestamp() >= expires_at`, unless a grace window is configured
+(below); the comparison is always against the **ledger timestamp** (`u64`,
+Unix seconds), never against the ledger sequence number (`u32`). A reporter
+with no expiry entry is permanently active.
+
+`set_reporter_grace_ledgers(reporter, grace_ledgers)` gives a reporter a
+window after their expiry in which they may keep posting, so a lapsed renewal
+does not silently drop their figures. The window is `grace_ledgers` multiplied
+by `SECONDS_PER_LEDGER`, added to `expires_at`. It is `0` by default, so an
+upgraded registry behaves exactly as before until an admin sets one.
+
+`reporter_status(reporter)` answers `Active`, `GracePeriod` or `Inactive`.
+`is_reporter_active` is the boolean form of the same answer and counts a
+reporter in their grace period as active, which is what lets their reports
+through. An inactivity suspension is a deliberate block, so it reads
+`Inactive` regardless of any grace window.
 
 While a reporter is inactive, `role_of` returns `None`, so the reporter cannot
 post supply snapshots or reserve reports and its reserve figures stop counting
@@ -581,11 +595,16 @@ re-registration, and `get_reporter` keeps returning the record.
 | Key | Storage | Value |
 | --- | --- | --- |
 | `Expiry(Address)` | persistent, TTL extended on write | `u64` (Unix timestamp) |
+| `ReporterGraceLedgers(Address)` | persistent, TTL extended on write and read | `u32` |
 
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
 | `set_expiry(reporter: Address, expires_at: u64)` | admin | `()` | `ReporterNotFound` | `reporter_expiry_set {reporter} expires_at` |
+| `set_reporter_grace_ledgers(reporter: Address, grace_ledgers: u32)` | admin | `()` | `ReporterNotFound` | `reporter_grace_ledgers_set {reporter} grace_ledgers` |
 | `is_reporter_active(reporter: Address)` | — | `bool` | — | — |
+| `reporter_status(reporter: Address)` | — | `ReporterStatus` | — | — |
+| `set_reporter_grace_ledgers(reporter: Address, grace_ledgers: u32)` | admin | `()` | `ReporterNotFound` | `reporter_grace_ledgers_set {reporter} grace_ledgers` |
+| `reporter_grace_ledgers(reporter: Address)` | — | `u32` | — | — |
 
 ### Reporter inactivity warning and suspension (issue #315)
 

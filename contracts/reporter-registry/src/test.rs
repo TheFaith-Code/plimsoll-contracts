@@ -453,7 +453,10 @@ fn add(env: &Env, client: &ReporterRegistryClient, role: Role) -> Address {
 #[test]
 fn unknown_reporter_is_not_active() {
     let (env, _admin, client) = setup();
-    assert!(!client.is_reporter_active(&Address::generate(&env)));
+    assert_eq!(
+        client.reporter_status(&Address::generate(&env)),
+        ReporterStatus::Inactive
+    );
 }
 
 #[test]
@@ -461,7 +464,7 @@ fn reporter_with_no_expiry_is_active() {
     let (env, _admin, client) = setup();
     let who = Address::generate(&env);
     client.set_reporter(&who, &Role::Auditor, &String::from_str(&env, "a"));
-    assert!(client.is_reporter_active(&who));
+    assert_eq!(client.reporter_status(&who), ReporterStatus::Active);
 }
 
 #[test]
@@ -474,15 +477,68 @@ fn reporter_becomes_inactive_at_expiry_timestamp() {
     client.set_expiry(&who, &expires_at);
 
     // Before expiry.
-    assert!(client.is_reporter_active(&who));
+    assert_eq!(client.reporter_status(&who), ReporterStatus::Active);
 
     // At the exact expiry second the reporter is no longer active.
     env.ledger().set_timestamp(expires_at);
-    assert!(!client.is_reporter_active(&who));
+    assert_eq!(client.reporter_status(&who), ReporterStatus::Inactive);
 
     // After expiry.
     env.ledger().set_timestamp(expires_at + 1);
-    assert!(!client.is_reporter_active(&who));
+    assert_eq!(client.reporter_status(&who), ReporterStatus::Inactive);
+}
+
+#[test]
+fn reporter_remains_active_during_configured_grace_period() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "a"));
+    let expires_at = T0 + 1_000;
+    client.set_expiry(&reporter, &expires_at);
+    client.set_reporter_grace_ledgers(&reporter, &2);
+
+    env.ledger().set_timestamp(expires_at - 1);
+    assert_eq!(client.reporter_status(&reporter), ReporterStatus::Active);
+
+    env.ledger().set_timestamp(expires_at);
+    assert_eq!(
+        client.reporter_status(&reporter),
+        ReporterStatus::GracePeriod
+    );
+
+    env.ledger().set_timestamp(expires_at + 9);
+    assert_eq!(
+        client.reporter_status(&reporter),
+        ReporterStatus::GracePeriod
+    );
+
+    env.ledger().set_timestamp(expires_at + 10);
+    assert_eq!(client.reporter_status(&reporter), ReporterStatus::Inactive);
+}
+
+#[test]
+fn set_reporter_grace_ledgers_rejects_unknown_reporter() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    assert_eq!(
+        client.try_set_reporter_grace_ledgers(&reporter, &1),
+        Err(Ok(RegistryError::ReporterNotFound.into()))
+    );
+}
+
+#[test]
+fn set_reporter_grace_ledgers_emits_event() {
+    let (env, _admin, client) = setup();
+    let reporter = Address::generate(&env);
+    client.set_reporter(&reporter, &Role::Auditor, &String::from_str(&env, "a"));
+    client.set_reporter_grace_ledgers(&reporter, &5);
+    // The test host keeps only the most recent invocation's events, so this
+    // reads the one the call just published rather than counting a delta.
+    assert_eq!(
+        last_event_name(&env, &client),
+        Symbol::new(&env, "reporter_grace_ledgers_set")
+    );
+    assert_eq!(client.reporter_grace_ledgers(&reporter), 5);
 }
 
 #[test]
@@ -496,7 +552,7 @@ fn expiry_one_ledger_in_the_past_makes_reporter_inactive() {
     client.set_expiry(&who, &past_expiry);
 
     // The reporter's expiry is in the past: they must be inactive.
-    assert!(!client.is_reporter_active(&who));
+    assert_eq!(client.reporter_status(&who), ReporterStatus::Inactive);
 }
 
 #[test]

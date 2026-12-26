@@ -544,3 +544,19 @@ fn covered_vault_event_schema_matches_the_snapshot() {
         &render_snapshot("covered-vault", &events),
     );
 }
+
+#[test]
+fn reporter_registry_grace_event_schema_matches_the_snapshot() {
+    let f = setup();
+    let registry = ReporterRegistryClient::new(&f.env, &f.registry_id);
+    // `take` drains the buffer, so this clears whatever setup emitted and the
+    // second call returns exactly the events this one published. Skipping a
+    // count here would discard those.
+    let _ = take(&f.env, &f.registry_id);
+    registry.set_reporter_grace_ledgers(&f.auditor, &5);
+    let events = take(&f.env, &f.registry_id);
+    assert_snapshot(
+        "reporter-registry.events.json",
+        &render_snapshot("reporter-registry", &events),
+    );
+}
