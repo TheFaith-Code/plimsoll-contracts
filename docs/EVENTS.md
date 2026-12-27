@@ -335,6 +335,20 @@ Testnet: the indexer's supply poster was registered in
 [`6f9bce5a…`](https://stellar.expert/explorer/testnet/tx/6f9bce5af1b52dc53058c3d172591a36cb3b4e1839c726a56aca0a83ae3fd4ee)
 (`role = 2`).
 
+### `reporter_grace_ledgers_set`
+
+| | Name | Type |
+| --- | --- | --- |
+| topic 0 | `reporter_grace_ledgers_set` | `Symbol` |
+| topic 1 | `reporter` | `Address` (account) |
+| data | `grace_ledgers` | `u32` |
+
+How many ledgers of grace the reporter keeps after its registration expiry,
+during which `is_reporter_active` still answers `true` and
+`reporter_status` answers `GracePeriod`. `0` removes the window, so the expiry
+takes effect the moment it passes. See
+[SPEC.md](SPEC.md#reporter-expiry-and-grace-period-issues-92-and-140).
+
 ### `stake_requirement_set`
 
 | | Name | Type |
@@ -968,6 +982,7 @@ pasted:
 | `reserve_posted` | `AAAADwAAAA5yZXNlcnZlX3Bvc3RlZAAA` |
 | `reporter_set` | `AAAADwAAAAxyZXBvcnRlcl9zZXQ=` |
 | `stake_requirement_set` | `AAAADwAAABVzdGFrZV9yZXF1aXJlbWVudF9zZXQ=` |
+| `reporter_grace_ledgers_set` | `AAAADwAAABpyZXBvcnRlcl9ncmFjZV9sZWRnZXJzX3NldAAA` |
 
 | `reporter_metadata_updated` | `AAAADwAAABlyZXBvcnRlcl9tZXRhZGF0YV91cGRhdGVk` |
 | `reporter_metadata_hash_set` | `AAAADwAAABpyZXBvcnRlcl9tZXRhZGF0YV9oYXNoX3NldAAA` |

@@ -128,6 +128,20 @@ impl Category {
 /// The shared cap on the self-assigned `Symbol` tags a reporter may hold.
 pub const MAX_REPORTER_TAGS: u32 = 5;
 
+/// Whether a registered reporter may currently post, taking the grace window
+/// after its registration expiry into account.
+///
+/// `Active` and `GracePeriod` both still permit posting; `GracePeriod` exists
+/// so a reporter, and anyone watching, can tell that the registration has
+/// lapsed and needs renewing before the window closes.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReporterStatus {
+    Active = 1,
+    GracePeriod = 2,
+    Inactive = 3,
+}
+
 /// The suggested TTL grace window: figures past `max_age` read as stale rather
 /// than uncovered for this long.
 pub const DEFAULT_GRACE_LEDGERS: u32 = DAY_IN_LEDGERS;

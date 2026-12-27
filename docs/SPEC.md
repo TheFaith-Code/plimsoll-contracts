@@ -47,6 +47,7 @@ it exists to show the integration in about 100 lines.
 | --- | --- | --- |
 | `Role` | `u32` enum | `Auditor = 1`, `Transcriber = 2`, `SupplyPoster = 3`, `Watcher = 4` |
 | `Tier` | `u32` enum | `Transcribed = 1`, `IssuerSigned = 2`, `AuditorSigned = 3` (ordered: higher is stronger) |
+| `ReporterStatus` | `u32` enum | `Active = 1`, `GracePeriod = 2`, `Inactive = 3` |
 | `AggregationStrategy` | `u32` enum | `Freshest = 0` (default), `Median = 1`, `Mean = 2`, `Min = 3` |
 | `CoverageStatus` | `u32` enum | `Uncovered = 0`, `Stale = 1`, `Covered = 2` (ordered: higher is better) |
 | `AssetTag` | `u32` enum | `Stablecoin = 1`, `Commodity = 2`, `Fiat = 3`, `Crypto = 4`, `Other = 5` |
@@ -268,6 +269,7 @@ Decides who may speak. Holds no money.
 | `DisputeQuorum` | instance | `u32` (absent means `1`) |
 | `Reporter(Address)` | persistent, TTL extended on write and read | `ReporterInfo` |
 | `ReporterIndex` | persistent, TTL extended on write and read | `Vec<Address>`: every registered reporter, in the order they were first indexed |
+| `ReporterGraceLedgers(Address)` | persistent, TTL extended on write and read | `u32` (absent means `0`) |
 
 | `ReporterDisplayName(Address)` | persistent, TTL extended on write and read | `Symbol` (optional, at most 32 characters) |
 
@@ -563,14 +565,30 @@ Errors (`RegistryError`): `ReporterNotFound = 1`, `InvalidName = 2`,
 `InvalidStakeAmount = 6`, `InsufficientStake = 7`.
 Causes and remedies: [ERRORS.md](ERRORS.md#registryerror).
 
-### Reporter expiry (issue #92)
+### Reporter expiry and grace period (issues #92 and #140)
 
 An admin may set a Unix-timestamp expiry on any registered reporter with
-`set_expiry`, granting a time-limited (trial) approval. The view
-`is_reporter_active` returns `false` once
-`env.ledger().timestamp() >= expires_at`; the comparison is always against the
+`set_expiry`, granting a time-limited (trial) approval, and a per-reporter
+grace window in ledgers with `set_reporter_grace_ledgers`. The grace window is
+stored under its own persistent key, so the `ReporterInfo` encoding of every
+existing reporter is unchanged; a missing key means zero ledgers. Each ledger
+counts as five seconds, matching `SECONDS_PER_LEDGER`.
+
+`reporter_status` returns `Active` before the expiry, `GracePeriod` from the
+expiry timestamp (inclusive) until `expires_at + grace_ledgers * 5`
+(exclusive), and `Inactive` thereafter. A reporter with no expiry entry is
+`Active`; an unknown, revoked or inactivity-suspended one is `Inactive`. With
+no grace window set the expiry still locks the reporter out the moment it
+passes, so the behaviour of a deployment that never calls
+`set_reporter_grace_ledgers` is unchanged. The comparison is always against the
 **ledger timestamp** (`u64`, Unix seconds), never against the ledger sequence
-number (`u32`). A reporter with no expiry entry is permanently active.
+number (`u32`).
+
+`is_reporter_active` is that status reduced to a yes or no: it returns `true`
+for `Active` and `GracePeriod` and `false` for `Inactive`. The coverage ledger
+reads it, so a reporter inside its grace window may still post while anyone
+watching can see from `reporter_status` that the registration has lapsed and
+needs renewing.
 
 While a reporter is inactive, `role_of` returns `None`, so the reporter cannot
 post supply snapshots or reserve reports and its reserve figures stop counting
@@ -581,10 +599,14 @@ re-registration, and `get_reporter` keeps returning the record.
 | Key | Storage | Value |
 | --- | --- | --- |
 | `Expiry(Address)` | persistent, TTL extended on write | `u64` (Unix timestamp) |
+| `ReporterGraceLedgers(Address)` | persistent, TTL extended on write and read | `u32` (absent means `0`) |
 
 | Function | Auth | Returns | Errors | Event |
 | --- | --- | --- | --- | --- |
 | `set_expiry(reporter: Address, expires_at: u64)` | admin | `()` | `ReporterNotFound` | `reporter_expiry_set {reporter} expires_at` |
+| `set_reporter_grace_ledgers(reporter: Address, grace_ledgers: u32)` | admin | `()` | `ReporterNotFound` | `reporter_grace_ledgers_set {reporter} grace_ledgers` |
+| `reporter_status(reporter: Address)` | — | `ReporterStatus` | — | — |
+| `reporter_grace_ledgers(reporter: Address)` | — | `u32` | — | — |
 | `is_reporter_active(reporter: Address)` | — | `bool` | — | — |
 
 ### Reporter inactivity warning and suspension (issue #315)
